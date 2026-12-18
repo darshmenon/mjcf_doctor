@@ -28,6 +28,7 @@ HINTS = {
     "STIFF_CONTACT": "solref time constant below 2x timestep is unstable; raise it or lower the timestep.",
     "EASY_TIP": "Object tips at a small tilt; a release or a bump can topple it. Check geometry and release height.",
     "NO_FREE_BODY": "No free body found: nothing to grasp, or the object is welded.",
+    "ARTICULATED_BASE": "a free body with links attached (a robot base) is held up by its legs or arms, so a tipping tilt of its box does not apply; check the stance and gains instead.",
     "THIN_TIP_INFO": "Critical tilt of each free object, for reference.",
 }
 
@@ -44,6 +45,9 @@ def lint(path):
         name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b) or f"body{b}"
         if m.body_mass[b] < MIN_MASS:
             out.append(Finding(ERROR, "NO_MASS", f"{name} mass {m.body_mass[b]:.2g} kg"))
+        articulated = m.body_subtreemass[b] > m.body_mass[b] + 1e-9   # something is attached below the free body
+        if articulated:
+            out.append(Finding(INFO, "ARTICULATED_BASE", f"{name} carries attached links; critical tilt not computed"))
         for g in range(m.ngeom):
             if m.geom_bodyid[g] != b:
                 continue
@@ -55,17 +59,22 @@ def lint(path):
                 r, h = min(s[0], s[1]), s[2]
             else:
                 continue
-            tilt = math.degrees(math.atan2(r, h))   # tilt about the base edge at which the centre passes over it
-            out.append(Finding(INFO, "THIN_TIP_INFO", f"{name} critical tilt {tilt:.0f} deg"))
-            if tilt < TILT_WARN_DEG:
-                out.append(Finding(WARN, "EASY_TIP", f"{name} critical tilt {tilt:.0f} deg < {TILT_WARN_DEG}"))
+            if not articulated:
+                tilt = math.degrees(math.atan2(r, h))   # tilt about the base edge at which the centre passes over it
+                out.append(Finding(INFO, "THIN_TIP_INFO", f"{name} critical tilt {tilt:.0f} deg"))
+                if tilt < TILT_WARN_DEG:
+                    out.append(Finding(WARN, "EASY_TIP", f"{name} critical tilt {tilt:.0f} deg < {TILT_WARN_DEG}"))
             if m.geom_friction[g][0] < MIN_FRICTION:
                 out.append(Finding(WARN, "LOW_FRICTION", f"{name} sliding friction {m.geom_friction[g][0]:.2f}"))
+    stiff = []
     for g in range(m.ngeom):
         tc = m.geom_solref[g][0]
         if 0 < tc < 2 * m.opt.timestep and m.geom_contype[g]:
-            gn = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or f"geom{g}"
-            out.append(Finding(WARN, "STIFF_CONTACT", f"{gn} solref timeconst {tc} < 2*timestep {2 * m.opt.timestep}"))
+            stiff.append((mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or f"geom{g}", tc))
+    if stiff:   # one finding for the whole model, not one line per geom (a humanoid gave 39)
+        names = ", ".join(n for n, _ in stiff[:3]) + (f" and {len(stiff) - 3} more" if len(stiff) > 3 else "")
+        out.append(Finding(WARN, "STIFF_CONTACT", f"{len(stiff)} geoms ({names}) have solref timeconst "
+                           f"{min(t for _, t in stiff)} < 2*timestep {2 * m.opt.timestep}"))
     return out
 
 
