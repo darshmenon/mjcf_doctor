@@ -93,7 +93,7 @@ def extra_checks(m):
     out = []
     nm = lambda t, i, d: mujoco.mj_id2name(m, t, i) or f"{d}{i}"
     for j in range(m.njnt):
-        if m.jnt_type[j] in (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE) and not m.jnt_limited[j] \
+        if int(m.jnt_type[j]) in (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)) and not m.jnt_limited[j] \
                 and m.jnt_range[j][0] != m.jnt_range[j][1]:
             out.append(Finding(WARN, "JOINT_RANGE_UNUSED", f"joint {nm(mujoco.mjtObj.mjOBJ_JOINT, j, 'jnt')} has range "
                                f"{m.jnt_range[j][0]:.3g}..{m.jnt_range[j][1]:.3g} but limited is false"))
