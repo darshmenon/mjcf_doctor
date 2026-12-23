@@ -29,6 +29,12 @@ HINTS = {
     "EASY_TIP": "Object tips at a small tilt; a release or a bump can topple it. Check geometry and release height.",
     "NO_FREE_BODY": "No free body found: nothing to grasp, or the object is welded.",
     "ARTICULATED_BASE": "a free body with links attached (a robot base) is held up by its legs or arms, so a tipping tilt of its box does not apply; check the stance and gains instead.",
+    "ACT_RANGE_EXCEEDS_JOINT": "A position actuator can be commanded past its joint limit; the joint will press on its stop. Narrow ctrlrange to the joint range.",
+    "ACT_NO_CTRLRANGE": "A position actuator with no ctrlrange accepts any target; set ctrllimited and ctrlrange from the joint range.",
+    "JOINT_RANGE_UNUSED": "A joint has a range but limited is false, so the range is ignored; set limited=\"true\" (or compiler autolimits).",
+    "INIT_PENETRATION": "Bodies overlap at the initial pose, which pushes them apart violently on the first steps; move them apart.",
+    "MASS_RATIO": "Large mass ratios between parent and child make the solver converge slowly and jitter; check mass and inertia.",
+    "LOW_CONDIM": "A grasp geom with condim 1 has no tangential friction at all; use condim 3 or more.",
     "THIN_TIP_INFO": "Critical tilt of each free object, for reference.",
 }
 
@@ -75,15 +81,86 @@ def lint(path):
         names = ", ".join(n for n, _ in stiff[:3]) + (f" and {len(stiff) - 3} more" if len(stiff) > 3 else "")
         out.append(Finding(WARN, "STIFF_CONTACT", f"{len(stiff)} geoms ({names}) have solref timeconst "
                            f"{min(t for _, t in stiff)} < 2*timestep {2 * m.opt.timestep}"))
+    out += extra_checks(m)
     return out
+
+
+MASS_RATIO_MAX = 100.0
+
+
+def extra_checks(m):
+    """Joint/actuator range consistency, initial penetration, parent-child mass ratio, condim of free-body geoms."""
+    out = []
+    nm = lambda t, i, d: mujoco.mj_id2name(m, t, i) or f"{d}{i}"
+    for j in range(m.njnt):
+        if m.jnt_type[j] in (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE) and not m.jnt_limited[j] \
+                and m.jnt_range[j][0] != m.jnt_range[j][1]:
+            out.append(Finding(WARN, "JOINT_RANGE_UNUSED", f"joint {nm(mujoco.mjtObj.mjOBJ_JOINT, j, 'jnt')} has range "
+                               f"{m.jnt_range[j][0]:.3g}..{m.jnt_range[j][1]:.3g} but limited is false"))
+    for a in range(m.nu):
+        if m.actuator_trntype[a] != mujoco.mjtTrn.mjTRN_JOINT:
+            continue
+        # position actuator: gain +kp, bias -kp * q
+        is_pos = m.actuator_biastype[a] == mujoco.mjtBias.mjBIAS_AFFINE and m.actuator_gainprm[a][0] > 0 \
+            and abs(m.actuator_biasprm[a][1] + m.actuator_gainprm[a][0]) < 1e-9
+        if not is_pos:
+            continue
+        j = m.actuator_trnid[a][0]
+        name = nm(mujoco.mjtObj.mjOBJ_ACTUATOR, a, "act")
+        if not m.actuator_ctrllimited[a]:
+            out.append(Finding(WARN, "ACT_NO_CTRLRANGE", f"position actuator {name} has no ctrlrange"))
+        elif m.jnt_limited[j]:
+            lo, hi = m.actuator_ctrlrange[a]
+            jl, jh = m.jnt_range[j]
+            if lo < jl - 1e-6 or hi > jh + 1e-6:
+                out.append(Finding(WARN, "ACT_RANGE_EXCEEDS_JOINT", f"actuator {name} ctrlrange {lo:.3g}..{hi:.3g} "
+                                   f"exceeds joint range {jl:.3g}..{jh:.3g}"))
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    deep = [c for c in d.contact[:d.ncon] if c.dist < -0.005
+            and m.geom_bodyid[c.geom1] != m.geom_bodyid[c.geom2]]
+    if deep:
+        worst = min(deep, key=lambda c: c.dist)
+        g1, g2 = (nm(mujoco.mjtObj.mjOBJ_GEOM, g, "geom") for g in (worst.geom1, worst.geom2))
+        out.append(Finding(WARN, "INIT_PENETRATION", f"{len(deep)} contacts overlap by more than 5 mm at the initial pose "
+                           f"(worst {-worst.dist * 1000:.1f} mm between {g1} and {g2})"))
+    for b in range(1, m.nbody):
+        p = m.body_parentid[b]
+        if p > 0 and m.body_mass[b] > 1e-9 and m.body_mass[p] > 1e-9:
+            r = max(m.body_mass[b], m.body_mass[p]) / min(m.body_mass[b], m.body_mass[p])
+            if r > MASS_RATIO_MAX:
+                out.append(Finding(WARN, "MASS_RATIO", f"{nm(mujoco.mjtObj.mjOBJ_BODY, p, 'body')} and its child "
+                                   f"{nm(mujoco.mjtObj.mjOBJ_BODY, b, 'body')} differ in mass by {r:.0f}x"))
+    for g in range(m.ngeom):
+        b = m.geom_bodyid[g]
+        if m.geom_contype[g] and m.geom_condim[g] == 1 and m.body_dofnum[b] == 6 and m.body_jntnum[b] == 1:
+            out.append(Finding(WARN, "LOW_CONDIM", f"geom {nm(mujoco.mjtObj.mjOBJ_GEOM, g, 'geom')} on a free body has condim 1"))
+    return out
+
+
+def envelope_json(fs):
+    """Shared doctor schema (ros2-doctor-tools/docs/json_schema.md)."""
+    from . import _doctor_json as dj
+    return dj.envelope("mjcf_doctor", dj.pkg_version("mjcf_doctor"), [(f.level, f.code, f.msg) for f in fs])
 
 
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="mjcf_doctor")
     ap.add_argument("model")
+    ap.add_argument("--json", action="store_true", help="print findings as a JSON list")
+    ap.add_argument("--json-envelope", action="store_true",
+                    help="print the shared doctor JSON object (schema_version, tool, status, exit_code, findings) instead of the list")
     a = ap.parse_args(argv)
     fs = lint(a.model)
+    if a.json_envelope:
+        import json
+        print(json.dumps(envelope_json(fs), indent=1))
+        return 1 if any(f.level == ERROR for f in fs) else 0
+    if a.json:
+        import json
+        print(json.dumps([dict(level=f.level, code=f.code, msg=f.msg) for f in fs], indent=1))
+        return 1 if any(f.level == ERROR for f in fs) else 0
     for f in fs:
         print(f"{f}" + (f"  -> {HINTS[f.code]}" if f.level != INFO else ""))
     return 1 if any(f.level == ERROR for f in fs) else 0

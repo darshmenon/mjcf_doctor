@@ -37,3 +37,51 @@ def test_robot_base_has_no_tip_finding(tmp_path):
     p = tmp_path / "r.xml"; p.write_text(xml)
     c = {f.code for f in lint(str(p))}
     assert "ARTICULATED_BASE" in c and "THIN_TIP_INFO" not in c and "EASY_TIP" not in c
+
+
+def _lint(tmp_path, body, opt=""):
+    p = tmp_path / "x.xml"
+    p.write_text(f"<mujoco>{opt}<worldbody><geom type=\"plane\" size=\"1 1 .1\"/>{body}</worldbody></mujoco>")
+    return lint(str(p))
+
+
+def test_actuator_range_and_unused_joint_range(tmp_path):
+    xml = ("<mujoco><worldbody><body><joint name=\"a\" range=\"-1 1\" limited=\"true\"/><geom type=\"sphere\" size=\".05\" mass=\"1\"/></body>"
+           "<body pos=\"1 0 0\"><joint name=\"b\" range=\"-1 1\" limited=\"false\"/><geom type=\"sphere\" size=\".05\" mass=\"1\"/></body></worldbody>"
+           "<actuator><position joint=\"a\" kp=\"10\" ctrllimited=\"true\" ctrlrange=\"-2 2\"/><position joint=\"b\" kp=\"10\"/></actuator></mujoco>")
+    p = tmp_path / "a.xml"; p.write_text(xml)
+    c = {f.code for f in lint(str(p))}
+    assert {"ACT_RANGE_EXCEEDS_JOINT", "ACT_NO_CTRLRANGE", "JOINT_RANGE_UNUSED"} <= c
+
+
+def test_initial_penetration_and_mass_ratio(tmp_path):
+    fs = _lint(tmp_path, "<body pos=\"0 0 .01\"><freejoint/><geom type=\"sphere\" size=\".05\" mass=\"1\" condim=\"1\"/></body>")
+    c = {f.code for f in fs}
+    assert "INIT_PENETRATION" in c and "LOW_CONDIM" in c
+    fs = _lint(tmp_path, "<body pos=\"0 0 1\"><joint/><geom type=\"sphere\" size=\".05\" mass=\"100\"/>"
+               "<body pos=\".2 0 0\"><joint/><geom type=\"sphere\" size=\".01\" mass=\".01\"/></body></body>")
+    assert "MASS_RATIO" in {f.code for f in fs}
+
+
+def test_json_output(tmp_path, capsys):
+    from mjcf_doctor.core import main
+    p = tmp_path / "m.xml"; p.write_text(XML.format(dt=0.002, r=0.025, h=0.05, m=0.1, f=1.0))
+    assert main([str(p), "--json"]) == 0
+    import json
+    assert json.loads(capsys.readouterr().out)[0]["code"] == "THIN_TIP_INFO"
+
+
+def test_json_envelope_output(tmp_path, capsys):
+    import json
+    from mjcf_doctor.core import main
+    p = tmp_path / "m.xml"; p.write_text(XML.format(dt=0.002, r=0.025, h=0.05, m=0.1, f=1.0))
+    assert main([str(p), "--json-envelope"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["schema_version"] == 1 and out["tool"] == "mjcf_doctor" and out["status"] == "ok" and out["exit_code"] == 0
+    f = out["findings"][0]
+    assert f["code"] == "THIN_TIP_INFO" and f["severity"] == "info" and f["message"] and f["evidence"] == {}
+    p.write_text(XML.format(dt=0.01, r=0.01, h=0.1, m=0.0001, f=0.1))
+    rc = main([str(p), "--json-envelope"])
+    bad = json.loads(capsys.readouterr().out)
+    assert rc == bad["exit_code"] and bad["status"] in ("warn", "error")
+    assert all(x["severity"] in ("info", "warn", "error") for x in bad["findings"])

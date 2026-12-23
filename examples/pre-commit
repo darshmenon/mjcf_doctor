@@ -1,0 +1,10 @@
+#!/bin/sh
+# Lint every staged MJCF with mjcf_doctor; block the commit on an ERROR (exit 1).
+# Install: cp examples/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+# Only .xml files that contain a <mujoco tag are checked.
+status=0
+for f in $(git diff --cached --name-only --diff-filter=ACM -- '*.xml'); do
+    grep -q "<mujoco" "$f" || continue
+    python3 -m mjcf_doctor "$f" || { echo "mjcf_doctor: $f has an ERROR" >&2; status=1; }
+done
+exit $status
