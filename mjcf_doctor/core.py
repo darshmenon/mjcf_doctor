@@ -35,13 +35,65 @@ HINTS = {
     "INIT_PENETRATION": "Bodies overlap at the initial pose, which pushes them apart violently on the first steps; move them apart.",
     "MASS_RATIO": "Large mass ratios between parent and child make the solver converge slowly and jitter; check mass and inertia.",
     "LOW_CONDIM": "A grasp geom with condim 1 has no tangential friction at all; use condim 3 or more.",
+    "BAD_INERTIA": "Explicit <inertial> values that are not a physical inertia (non-positive or breaking the triangle inequality) are rejected by the MuJoCo compiler; recompute them from the mesh or use inertiafromgeom.",
     "THIN_TIP_INFO": "Critical tilt of each free object, for reference.",
 }
 
 
-def lint(path):
-    m = mujoco.MjModel.from_xml_path(path)
+def xml_inertia_checks(path):
+    """Check explicit <inertial> elements in the XML text itself (this file only, not <include>d ones).
+    MuJoCo rejects bad inertia at compile time, so this matters for files that do not compile yet: it names the body."""
+    import xml.etree.ElementTree as ET
+    import numpy as np
     out = []
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError):
+        return out
+
+    def walk(el, bname):
+        for ch in el:
+            n = ch.get("name") or bname if ch.tag == "body" else bname
+            if ch.tag == "inertial":
+                out.extend(_inertial_findings(ch, ch.get("mass"), n or "worldbody", np))
+            walk(ch, n)
+    walk(root, None)
+    return out
+
+
+def _inertial_findings(el, mass, name, np):
+    fs = []
+    try:
+        if mass is not None and float(mass) <= 0:
+            fs.append(Finding(ERROR, "BAD_INERTIA", f"{name} inertial mass {mass} is not positive"))
+        if el.get("diaginertia"):
+            ev = np.array([float(x) for x in el.get("diaginertia").split()])
+        elif el.get("fullinertia"):
+            xx, yy, zz, xy, xz, yz = (float(x) for x in el.get("fullinertia").split())
+            ev = np.linalg.eigvalsh(np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]]))
+        else:
+            return fs
+    except ValueError:
+        return fs
+    if len(ev) != 3:
+        return fs
+    a, b, c = sorted(ev)
+    if a <= 0:
+        fs.append(Finding(ERROR, "BAD_INERTIA", f"{name} inertia is not positive definite (smallest principal moment {a:.3g})"))
+    elif a + b < c * (1 - 1e-9):
+        fs.append(Finding(ERROR, "BAD_INERTIA", f"{name} inertia breaks the triangle inequality ({a:.3g} + {b:.3g} < {c:.3g})"))
+    return fs
+
+
+def lint(path):
+    pre = xml_inertia_checks(path)
+    try:
+        m = mujoco.MjModel.from_xml_path(path)
+    except Exception:
+        if pre:   # the model does not compile, and the XML shows why
+            return pre
+        raise
+    out = list(pre)
     if m.opt.timestep > DT_MAX:
         out.append(Finding(WARN, "TIMESTEP_LARGE", f"timestep {m.opt.timestep} s > {DT_MAX}"))
     free = [b for b in range(m.nbody) if m.body_dofnum[b] == 6 and m.body_jntnum[b] == 1]

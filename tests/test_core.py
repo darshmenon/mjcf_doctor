@@ -85,3 +85,21 @@ def test_json_envelope_output(tmp_path, capsys):
     bad = json.loads(capsys.readouterr().out)
     assert rc == bad["exit_code"] and bad["status"] in ("warn", "error")
     assert all(x["severity"] in ("info", "warn", "error") for x in bad["findings"])
+
+
+def test_bad_explicit_inertia_is_named_even_when_model_does_not_compile(tmp_path):
+    bad = ("<mujoco><worldbody><body name=\"arm\"><joint type=\"hinge\"/>"
+           "<inertial pos=\"0 0 0\" mass=\"1\" diaginertia=\"0.1 0.1 0.5\"/></body></worldbody></mujoco>")
+    p = tmp_path / "bad.xml"; p.write_text(bad)
+    fs = lint(str(p))
+    assert [f.code for f in fs] == ["BAD_INERTIA"] and "arm" in fs[0].msg and "triangle" in fs[0].msg
+    full = bad.replace('diaginertia="0.1 0.1 0.5"', 'fullinertia="1 1 1 2 0 0"')
+    p.write_text(full)
+    assert "positive definite" in lint(str(p))[0].msg
+
+
+def test_good_explicit_inertia_is_silent(tmp_path):
+    p = tmp_path / "ok.xml"
+    p.write_text("<mujoco><worldbody><body name=\"b\"><freejoint/><inertial pos=\"0 0 0\" mass=\"1\" diaginertia=\"0.1 0.1 0.15\"/>"
+                 "<geom type=\"sphere\" size=\".05\"/></body></worldbody></mujoco>")
+    assert "BAD_INERTIA" not in {f.code for f in lint(str(p))}
