@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mjcf-doctor"
+version = "0.1.0"
+authors = [{name = "darshmenon"}]
+description = "Lint a compiled MuJoCo MJCF model for causes of slipping, tipping and jitter before debugging the task"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "Apache-2.0"}
+dependencies = ["mujoco"]
+
+[project.urls]
+Repository = "https://github.com/darshmenon/mjcf_doctor"
+Issues = "https://github.com/darshmenon/mjcf_doctor/issues"
+
+[project.scripts]
+mjcf_doctor = "mjcf_doctor.core:main"
+
+[tool.setuptools]
+packages = ["mjcf_doctor"]

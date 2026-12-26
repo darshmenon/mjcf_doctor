@@ -15,6 +15,13 @@ Pre-commit hook: copy `examples/pre-commit` to `.git/hooks/pre-commit`; it lints
 Limits: thresholds are starting values; tests use models the author wrote; it does not look at the Gazebo side, where the UR3 cylinder
 tipping artefact was seen (a model-level lint cannot find a solver-level bug).
 
+## Install
+
+```bash
+pip install git+https://github.com/darshmenon/mjcf_doctor
+mjcf_doctor --help
+```
+
 ## Tested on
 
 Only what was actually run (dates are when):
